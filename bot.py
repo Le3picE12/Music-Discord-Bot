@@ -746,7 +746,7 @@ async def test(interaction:discord.Interaction):
 
 # Check if the bot token is available, and raise an error if it's missing
 if not TOKEN:
-    raise RuntimeError("DISCORD_BOT_TOKEN is missing from .env")
+    raise RuntimeError("DISCORD_TOKEN is missing from .env")
 
 # Run the bot with the provided token
 bot.run(TOKEN)
