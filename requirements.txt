@@ -1,3 +1,5 @@
-discord.py[voice]
-yt-dlp
+discord.py[voice]==2.7.1
+# discord.py 2.7.1 uses the pre-0.2 DAVE session API.
+davey==0.1.7
+yt-dlp[default]
 python-dotenv
