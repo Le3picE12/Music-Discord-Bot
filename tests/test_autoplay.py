@@ -1,4 +1,5 @@
 import asyncio
+import json
 from collections import defaultdict, deque
 from types import SimpleNamespace
 import unittest
@@ -154,6 +155,23 @@ class AutoplayTests(unittest.IsolatedAsyncioTestCase):
         self.manager.arm(1)
         self.search.assert_awaited_once()
         self.assertFalse(self.queues[1])
+        self.notify.assert_awaited_once_with(1, None)
+        self.assertIn(1, self.manager.enabled)
+
+    async def test_autoplay_continues_for_more_than_two_tracks(self):
+        self.search.side_effect = [track(f"Suggestion{index}") for index in range(6)]
+        self.manager.set_enabled(1, True)
+        for index in range(6):
+            await self.manager.tasks[1]
+            candidate = self.queues[1].popleft()
+            self.assertEqual(candidate["title"], f"Suggestion{index}")
+            self.current[1] = candidate
+            self.manager.started(1, candidate)
+        pending = self.manager.tasks[1]
+        self.manager.cancel(1)
+        await asyncio.gather(pending, return_exceptions=True)
+        self.assertEqual(self.search.await_count, 6)
+        self.assertEqual(len(self.manager.history[1]), 7)
 
     async def test_unknown_duration_and_live_tracks_do_not_search(self):
         for duration in (None, 0):
@@ -173,20 +191,38 @@ class AutoplayTests(unittest.IsolatedAsyncioTestCase):
         self.manager.reset(1)
         self.assertNotIn(1, self.manager.enabled)
         self.assertNotIn(1, self.manager.history)
+        self.assertNotIn(1, self.manager.anchors)
         self.assertEqual(self.manager.history[2][-1]["title"], "Second")
+
+    async def test_manual_seed_survives_long_autoplay_run_without_duplication(self):
+        for number in range(15):
+            self.manager.started(1, dict(track(f"Auto{number}"), autoplay=True))
+        context = self.manager.context(1)
+        self.assertEqual(context[0]["title"], "Song")
+        self.assertEqual(context[-1]["title"], "Auto14")
+        self.assertEqual(len(context), 13)
+        self.assertEqual(len(self.manager.anchors[1]), 1)
+        manual = track("NewManual")
+        self.manager.started(1, manual)
+        self.assertEqual(sum(item["title"] == "NewManual" for item in self.manager.context(1)), 1)
 
 
 class WorkerTests(unittest.IsolatedAsyncioTestCase):
+    def process(self, readline):
+        process = Mock(returncode=None)
+        process.stdin.drain = AsyncMock()
+        process.stdout.readline = readline
+        process.wait = AsyncMock(return_value=-9)
+        return process
+
     async def test_cancellation_kills_and_reaps_worker(self):
         entered = asyncio.Event()
-        process = Mock(returncode=None)
 
-        async def communicate(_):
+        async def readline():
             entered.set()
             await asyncio.Future()
 
-        process.communicate = communicate
-        process.wait = AsyncMock(return_value=-9)
+        process = self.process(readline)
         with patch("recommendations.asyncio.create_subprocess_exec", AsyncMock(return_value=process)):
             task = asyncio.create_task(find_recommendation([track()]))
             await entered.wait()
@@ -197,15 +233,28 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         process.wait.assert_awaited_once()
 
     async def test_timeout_returns_no_suggestion_and_cleans_up(self):
-        process = Mock(returncode=None)
-
-        async def communicate(_):
+        async def readline():
             await asyncio.Future()
 
-        process.communicate = communicate
-        process.wait = AsyncMock(return_value=-9)
+        process = self.process(readline)
         with patch("recommendations.asyncio.create_subprocess_exec", AsyncMock(return_value=process)):
             result = await find_recommendation([track()], timeout=0.01)
         self.assertIsNone(result)
+        process.kill.assert_called_once()
+        process.wait.assert_awaited_once()
+
+    async def test_timeout_keeps_a_verified_candidate_from_a_fast_lookup(self):
+        candidate = track("Verified")
+        lines = [json.dumps(candidate).encode() + b"\n"]
+
+        async def readline():
+            if lines:
+                return lines.pop()
+            await asyncio.Future()
+
+        process = self.process(readline)
+        with patch("recommendations.asyncio.create_subprocess_exec", AsyncMock(return_value=process)):
+            result = await find_recommendation([track()], timeout=0.01)
+        self.assertEqual(result, candidate)
         process.kill.assert_called_once()
         process.wait.assert_awaited_once()

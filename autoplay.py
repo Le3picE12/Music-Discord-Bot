@@ -4,7 +4,7 @@ import asyncio
 from collections import defaultdict, deque
 import logging
 
-from recommendations import find_recommendation
+from recommendations import find_recommendation, identity
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +18,7 @@ class Autoplay:
         self.searching = set()
         self.attempted = {}
         self.history = defaultdict(lambda: deque(maxlen=12))
+        self.anchors = defaultdict(lambda: deque(maxlen=6))
         self.pending = defaultdict(int)
         self.revision = defaultdict(int)
 
@@ -45,6 +46,7 @@ class Autoplay:
     def reset(self, guild_id):
         self.set_enabled(guild_id, False)
         self.history.pop(guild_id, None)
+        self.anchors.pop(guild_id, None)
 
     def manual_requested(self, guild_id):
         self.pending[guild_id] += 1
@@ -59,7 +61,20 @@ class Autoplay:
         self.cancel(guild_id)
         self.attempted.pop(guild_id, None)
         self.history[guild_id].append(dict(track))
+        if not track.get("autoplay"):
+            self.anchors[guild_id].append(dict(track))
         self.arm(guild_id)
+
+    def context(self, guild_id):
+        recent = list(self.history[guild_id])
+        seen = {identity(track["source_url"]) for track in recent}
+        anchors = []
+        for track in self.anchors[guild_id]:
+            key = identity(track["source_url"])
+            if key not in seen:
+                anchors.append(track)
+                seen.add(key)
+        return anchors + recent
 
     def eligible(self, guild_id, track, revision):
         voice = self.get_voice(guild_id)
@@ -96,10 +111,13 @@ class Autoplay:
                 return
             self.attempted[guild_id] = track
             self.searching.add(guild_id)
-            candidate = await self.search(list(self.history[guild_id]))
-            if candidate and self.eligible(guild_id, track, revision):
-                candidate["autoplay"] = True
-                self.queues[guild_id].append(candidate)
+            candidate = await self.search(self.context(guild_id))
+            if self.eligible(guild_id, track, revision):
+                if candidate:
+                    candidate["autoplay"] = True
+                    self.queues[guild_id].append(candidate)
+                else:
+                    logger.warning("Autoplay found no suitable unplayed music for server %s", guild_id)
                 await self.notify(guild_id, candidate)
         except asyncio.CancelledError:
             raise

@@ -75,6 +75,12 @@ async def notify_suggestion(guild_id, track):
     channel = notification_channels.get(guild_id)
     if channel:
         try:
+            if track is None:
+                await channel.send(
+                    "Autoplay couldn't find a suitable unplayed music match this time. "
+                    "Add a song to continue; autoplay is still on.",
+                )
+                return
             await channel.send(
                 f"Autoplay queued: **[{discord.utils.escape_markdown(track['title'])}]"
                 f"(<{track['webpage_url']}>)** ({track['source']})",
