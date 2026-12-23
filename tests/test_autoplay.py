@@ -37,6 +37,47 @@ class AutoplayTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(5):
             await asyncio.sleep(0)
 
+    async def test_skip_early_searches_with_server_preference(self):
+        self.voice.is_playing.return_value = False
+        self.manager.set_enabled(1, True, "YouTube")
+        self.manager.set_enabled(2, True, "SoundCloud")
+        await self.manager.finished(1, skipped=True)
+        self.assertEqual(self.search.await_args.kwargs, {"preference": "YouTube"})
+        self.assertEqual(len(self.queues[1]), 1)
+        self.manager.reset(1)
+        self.assertEqual(self.manager.preferences, {2: "SoundCloud"})
+
+    async def test_skip_preserves_already_queued_suggestion(self):
+        self.manager.set_enabled(1, True)
+        await self.spin()
+        await self.manager.finished(1, skipped=True)
+        self.search.assert_awaited_once()
+        self.assertEqual(self.queues[1][0]["title"], "Suggestion")
+
+    async def test_manual_request_cancels_skip_refill(self):
+        started = asyncio.Event()
+
+        async def blocked(history):
+            started.set()
+            await asyncio.Event().wait()
+
+        self.manager.search = blocked
+        self.manager.set_enabled(1, True)
+        end = asyncio.create_task(self.manager.finished(1, skipped=True))
+        await asyncio.wait_for(started.wait(), 1)
+        self.manager.manual_requested(1)
+        await asyncio.wait_for(end, 1)
+        self.assertFalse(self.queues[1])
+
+    async def test_removing_suggestion_requests_a_different_song(self):
+        self.search.side_effect = [track("First"), track("Second")]
+        self.manager.set_enabled(1, True)
+        await self.spin()
+        self.manager.removed(1, self.queues[1].popleft())
+        await self.spin()
+        self.assertTrue(self.search.await_args.args[0][0]["dismissed"])
+        self.assertEqual(self.queues[1][0]["title"], "Second")
+
     async def test_off_is_default(self):
         self.manager.arm(1)
         await self.spin()
@@ -142,7 +183,7 @@ class AutoplayTests(unittest.IsolatedAsyncioTestCase):
         await end
         self.assertEqual(self.queues[1][0]["title"], "Next")
 
-    async def test_failure_or_skip_removes_suggestion(self):
+    async def test_failure_removes_suggestion(self):
         self.manager.set_enabled(1, True)
         await self.manager.tasks[1]
         await self.manager.finished(1, failed=True)

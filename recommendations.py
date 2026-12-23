@@ -95,7 +95,11 @@ def track_record(info, fallback_url=""):
     channel = info.get("channel") or info.get("uploader") or ""
     if not artists and channel.endswith(" - Topic"):
         artists = [channel.removesuffix(" - Topic")]
+    thumbnail = info.get("thumbnail") or next(
+        (item["url"] for item in reversed(info.get("thumbnails") or []) if item.get("url")), None
+    )
     return {
+        "thumbnail": thumbnail,
         "title": title, "webpage_url": url, "source_url": url,
         "source": provider(url), "duration": info.get("duration"),
         "artists": artists, "genres": genres, "tags": (info.get("tags") or [])[:12],
@@ -218,7 +222,18 @@ def select_candidate(ranked, history, rng=None):
     weighted = sorted(
         [(diversity_weight(track, history, score), track) for score, track in pool],
         key=lambda pair: pair[0], reverse=True,
-    )[:5]
+    )
+    # Reserve room for other performers even if one artist fills the top ranks.
+    artists = Counter()
+    shortlist, overflow = [], []
+    for pair in weighted:
+        artist = tuple(a.casefold() for a in pair[1].get("artists", []))
+        artists[artist] += 1
+        if artists[artist] <= 2:
+            shortlist.append(pair)
+        else:
+            overflow.append((pair[0] / artists[artist], pair[1]))
+    weighted = (shortlist + overflow)[:8]
     if not weighted:
         return None
     return rng.choices([track for _, track in weighted], weights=[weight for weight, _ in weighted], k=1)[0]
@@ -255,8 +270,12 @@ def search_queries(history, rng=None):
     ))
     if other_artists:
         queries.append(f"{rng.choice(other_artists)} music")
+    elif genre_pool:
+        base = rng.choice(sorted(genre_pool))
+        queries.append(f"{base} {rng.choice(['songs', 'new releases', 'independent artists'])}")
     else:
-        queries.append(queries[0].removesuffix(" music") + " songs official audio")
+        artist = queries[0].removesuffix(" music")
+        queries.extend([f"songs like {artist}", f"{artist} songs official audio"])
     return list(dict.fromkeys(queries))[:3]
 
 
@@ -268,7 +287,7 @@ class QuietLogger:
     error = debug
 
 
-def discover(history, publish=None, diagnostics=None, rng=None):
+def discover(history, publish=None, diagnostics=None, rng=None, preference="Both"):
     if not history:
         return None
     rng = rng or random
@@ -280,8 +299,14 @@ def discover(history, publish=None, diagnostics=None, rng=None):
     }
     excluded = {identity(t["source_url"]) for t in history}
     previous_songs = {song_key(t) for t in history}
+    # Removed suggestions count only as exclusions, never as listening history.
+    history = [track for track in history if not track.get("dismissed")]
+    if not history:
+        return None
     queries = search_queries(history, rng=rng)
     sources = {"YouTube": "ytsearch", "SoundCloud": "scsearch"}
+    if preference != "Both":
+        sources = {preference: sources[preference]}
     stats = {source: {"checked": 0, "verified": 0, "errors": 0, "not_music": 0} for source in sources}
 
     def search(source, query):
@@ -322,7 +347,11 @@ def discover(history, publish=None, diagnostics=None, rng=None):
                         or flat["is_live"] or isinstance(duration, (int, float)) and not 45 <= duration <= 720):
                     continue
                 candidates[source].append(url)
-        candidates[source] = candidates[source][:VALIDATIONS_PER_PROVIDER]
+        # Keep the strongest hits and rotate some deeper results into validation.
+        urls = candidates[source]
+        if len(urls) > VALIDATIONS_PER_PROVIDER:
+            keep = VALIDATIONS_PER_PROVIDER // 2
+            candidates[source] = urls[:keep] + rng.sample(urls[keep:], VALIDATIONS_PER_PROVIDER - keep)
 
     def validate(url):
         try:
@@ -330,7 +359,7 @@ def discover(history, publish=None, diagnostics=None, rng=None):
                 info = ydl.extract_info(url, download=False)
             if not info or "entries" in info or not info.get("url"):
                 return "errors", None
-            if not is_music(info):
+            if not is_music(info) or provider(info["webpage_url"]) not in sources:
                 return "not_music", None
             track = track_record(info)
             if identity(track["source_url"]) in excluded or song_key(track) in previous_songs:
@@ -364,10 +393,10 @@ def discover(history, publish=None, diagnostics=None, rng=None):
     return select_candidate(ranked, history, rng=rng)
 
 
-async def find_recommendation(history, timeout=25):
+async def find_recommendation(history, timeout=25, preference="Both"):
     """Use a killable worker so manual /play cancels network work immediately."""
     process = await asyncio.create_subprocess_exec(
-        sys.executable, str(Path(__file__).resolve()),
+        sys.executable, str(Path(__file__).resolve()), preference,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )
@@ -419,6 +448,6 @@ if __name__ == "__main__":
         print(json.dumps(candidate), flush=True)
 
     publish(discover(
-        json.load(sys.stdin), publish=publish,
+        json.load(sys.stdin), publish=publish, preference=sys.argv[1] if len(sys.argv) > 1 else "Both",
         diagnostics=lambda stats: publish({"_discovery": stats}),
     ))

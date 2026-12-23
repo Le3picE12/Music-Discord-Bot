@@ -28,6 +28,7 @@ from discord.ext import commands
 from dotenv import load_dotenv
 from collections import defaultdict, deque
 from autoplay import Autoplay
+from music_cards import PAGE_SIZE, QueuePages, queue_card, track_card
 from recommendations import is_music, track_record
 
 import random
@@ -82,8 +83,7 @@ async def notify_suggestion(guild_id, track):
                 )
                 return
             await channel.send(
-                f"Autoplay queued: **[{discord.utils.escape_markdown(track['title'])}]"
-                f"(<{track['webpage_url']}>)** ({track['source']})",
+                embed=track_card(track, "✦  Autoplay queued"),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
         except discord.HTTPException:
@@ -401,7 +401,7 @@ async def handle_track_finished(
     if current_tracks.get(guild_id) is not finished_track:
         return
     skipped = finished_track.pop("_skipped", False)
-    await autoplay_manager.finished(guild_id, failed=failed or skipped)
+    await autoplay_manager.finished(guild_id, failed=failed, skipped=skipped)
     if current_tracks.get(guild_id) is not finished_track:
         return
     # Get mode for repeat
@@ -564,11 +564,13 @@ async def play(interaction: discord.Interaction, url: str):
                 await interaction.followup.send("Playback request cancelled because the voice session ended.")
                 return
             track_data = track_record(track, url)
-            title, webpage_url = track_data["title"], track_data["webpage_url"]
+            title = track_data["title"]
 
             if voice_client.is_playing() or voice_client.is_paused() or track_queue[guild_id]:
                 track_queue[guild_id].append(track_data)
-                await interaction.followup.send(f"Added to queue: **[{title}](<{webpage_url}>)**")
+                await interaction.followup.send(
+                    embed=track_card(track_data, f"Added to queue  •  #{len(track_queue[guild_id])}")
+                )
                 if not voice_client.is_playing() and not voice_client.is_paused():
                     await _play_next_locked(guild_id, voice_client)
                 return
@@ -594,7 +596,7 @@ async def play(interaction: discord.Interaction, url: str):
             current_tracks[guild_id] = track_data
             autoplay_manager.started(guild_id, track_data)
             await interaction.followup.send(
-                f"Now playing: **[{title}](<{webpage_url}>)**\nSource: {track_data['source']}"
+                embed=track_card(track_data, "▶  Now playing")
             )
     except ValueError as error:
         await interaction.followup.send(str(error))
@@ -626,24 +628,17 @@ async def queue(interaction: discord.Interaction):
         )
         return
 
-    tracks = track_queue[interaction.guild.id]
-
-    if not tracks: 
+    guild = interaction.guild
+    tracks = list(track_queue[guild.id])
+    current = current_tracks.get(guild.id)
+    paused = bool(guild.voice_client and guild.voice_client.is_paused())
+    if len(tracks) > PAGE_SIZE:
+        view = QueuePages(interaction, tracks, current, paused)
+        await interaction.response.send_message(embed=view.render(), view=view)
+    else:
         await interaction.response.send_message(
-            "The track queue is currently empty.",
-            ephemeral=True,
+            embed=queue_card(tracks, current, paused=paused), ephemeral=not tracks
         )
-        return
-    
-    track_list = "\n".join(
-        f"{position}. [{track['title']}](<{track['webpage_url']}>)"
-        + (" — Autoplay" if track.get("autoplay") else "")
-        for position, track in enumerate(tracks, start=1)
-    )
-
-    await interaction.response.send_message(
-        f"**Upcoming tracks:**\n{track_list}"
-    ) 
 
 
 #########################################
@@ -675,7 +670,6 @@ async def skip(interaction: discord.Interaction):
         return
 
     guild_id = interaction.guild.id
-    autoplay_manager.cancel(guild_id, remove_suggestion=True)
     if guild_id in current_tracks:
         current_tracks[guild_id]["_skipped"] = True
     voice_client.stop()
@@ -762,7 +756,7 @@ async def remove(interaction: discord.Interaction, position: int):
 
     removed_track = queue[position - 1]
     del queue[position - 1]
-    autoplay_manager.arm(interaction.guild.id)
+    autoplay_manager.removed(interaction.guild.id, removed_track)
 
     await interaction.response.send_message(
         f"Removed from queue: **[{removed_track['title']}](<{removed_track['webpage_url']}>)**"
@@ -792,7 +786,10 @@ async def current(interaction: discord.Interaction):
 
     if current_track:
         await interaction.response.send_message(
-            f"Currently playing: **[{current_track['title']}](<{current_track['webpage_url']}>)**"
+            embed=track_card(
+                current_track, "Ⅱ  Paused" if voice_client.is_paused() else "▶  Now playing",
+                elapsed=getattr(voice_client.source, "frames", 0) * 0.02,
+            )
         )
     else:
         await interaction.response.send_message(
@@ -844,8 +841,14 @@ async def repeat(interaction: discord.Interaction, mode: app_commands.Choice[str
 
 #########################################
 @bot.tree.command(name="autoplay", description="Toggle related music when the queue runs out")
-@app_commands.describe(enabled="On: suggest music near the end. Off: idle when the queue ends.")
-async def autoplay_command(interaction: discord.Interaction, enabled: bool):
+@app_commands.describe(
+    enabled="Suggest related music when the queue runs out",
+    preference="Limit automatic suggestions to one service or use both (default)",
+)
+@app_commands.choices(preference=[
+    app_commands.Choice(name=name, value=name) for name in ("YouTube", "SoundCloud", "Both")
+])
+async def autoplay_command(interaction: discord.Interaction, enabled: bool, preference: str = "Both"):
     if interaction.guild is None or not isinstance(interaction.user, discord.Member):
         await interaction.response.send_message("Use this command in a server voice channel.", ephemeral=True)
         return
@@ -856,9 +859,9 @@ async def autoplay_command(interaction: discord.Interaction, enabled: bool):
         return
     guild_id = interaction.guild.id
     notification_channels[guild_id] = interaction.channel
-    autoplay_manager.set_enabled(guild_id, enabled)
+    autoplay_manager.set_enabled(guild_id, enabled, preference)
     message = (
-        "Autoplay is on. I'll look for related music in the last 30 seconds of the final track. "
+        f"Autoplay is on ({preference}). I'll look for related music in the last 30 seconds of the final track. "
         "Adding a song cancels the suggestion. Repeat takes priority."
         if enabled else
         "Autoplay is off. I'll idle when the queue ends and leave after 90 seconds."
@@ -972,7 +975,7 @@ async def help(interaction: discord.Interaction):
         "For any issues, please contact the bot developer.\n"
         "/shuffle - Shuffle the current queue\n"
         "/repeat - Repeat the current track or queue\n"
-        "/autoplay <enabled> - Suggest related music when the queue runs out\n"
+        "/autoplay <enabled> [preference] - Suggest music from YouTube, SoundCloud or both\n"
         "**Future commands may include:**\n"
         "/clear - Clears the entire queue"
     )

@@ -95,6 +95,23 @@ class RecommendationTests(unittest.TestCase):
         self.assertTrue(any(url.startswith("ytsearch") for url in requests))
         self.assertTrue(any(url.startswith("scsearch") for url in requests))
 
+        with patch("recommendations.yt_dlp.YoutubeDL", Downloader):
+            requests.clear()
+            self.assertIsNone(discover([seed], preference="YouTube"))
+            self.assertTrue(all(url.startswith("ytsearch") or url == youtube for url in requests))
+            requests.clear()
+            self.assertEqual(discover([seed], preference="SoundCloud")["source"], "SoundCloud")
+            self.assertTrue(all(url.startswith("scsearch") or url == soundcloud for url in requests))
+            self.assertIsNone(discover([dict(result, dismissed=True), seed], preference="SoundCloud"))
+
+    def test_related_artist_gets_a_slot_even_when_one_artist_dominates(self):
+        history = [track_record(video(genres=["Pop"]))]
+        pool = [(15, track_record(video(title=f"Artist - Song{n}"))) for n in range(12)]
+        other = track_record(video(title="Fresh - Song", artists=["Fresh"], genres=["Indie Pop"]))
+        pool.append((relevance(other, history), other))
+        rng = random.Random(42)
+        self.assertIn(other, [select_candidate(pool, history, rng=rng) for _ in range(40)])
+
     def test_discovery_checks_beyond_the_old_six_candidate_limit(self):
         checked = []
         seed = track_record(video(webpage_url="https://youtu.be/original"))

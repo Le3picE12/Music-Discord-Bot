@@ -52,21 +52,29 @@ SoundCloud's warning about the original download format does not necessarily pre
 
 To isolate silence, run `/leave`, then `/soundcheck` in a regular voice channel. This plays a quiet three-second tone without using either streaming service. About 150 reported frames confirms the local source produced audio; it does not confirm that Discord delivered it to listeners. The playback adapter filters Ogg metadata packets before handing Opus audio frames to Discord.
 
+## Playback cards
+
+Give the bot **Embed Links** permission in the text channel. Use `/current` for a snapshot of playback progress, artist, source, and artwork when available. Run it again to refresh the time. `/queue` shows the current song separately from numbered upcoming tracks. The numbers match `/remove`. Queues over eight songs have Previous and Next buttons for two minutes after the last interaction. Run `/queue` again after changes to see the latest list.
+
 ## Related-song autoplay
 
 Join the bot's voice channel and use `/autoplay enabled:True` to enable suggestions, or `/autoplay enabled:False` to turn them off. Autoplay is off by default, is separate for each server, and resets on disconnect or bot restart.
 
+The optional `preference` menu offers **YouTube**, **SoundCloud**, and **Both** (default). For example, `/autoplay enabled:True preference:YouTube` limits suggestions to YouTube. Run the command again to change sources. Choosing one service disables fallback to the other. Manual links from either service still work.
+
 When only the current track remains, the bot starts searching in its final 30 seconds. Timing follows played audio frames, so pausing also pauses the countdown. The search uses artists, genres, tags, and titles to rank public YouTube and SoundCloud results. It keeps the last 12 played tracks plus up to six recent manual choices in memory. Manual choices remain stronger anchors than autoplay's own picks, even after a long automatic run. No API key or additional service is needed.
 
-For variety, searches combine a manual artist, a less-repeated or neighboring style when genre metadata is available, and another earlier artist or alternative query. Selection samples among the best related candidates instead of always taking the highest score, and downweights recently repeated artists/styles. YouTube and SoundCloud receive equal candidate-validation budgets. When both have suitable results, the service used less often in the last six automatic picks is preferred; if only one service has a suitable result, playback can continue from it. This is a preference, not a guaranteed 50/50 split.
+For variety, searches combine a manual artist, a less-repeated or neighboring style when genre metadata is available, and another earlier artist or alternative query. The bot keeps some top search results and samples deeper results when there are more candidates than it can check. It gives other related performers space in the shortlist and reduces the odds of repeated artists and styles. Suggestions can still repeat across sessions. In **Both** mode, YouTube and SoundCloud receive equal candidate-validation budgets. When both have suitable results, the service used less often in the last six automatic picks is preferred; if only one service has a suitable result, playback can continue from it. This is a preference, not a guaranteed 50/50 split.
 
 YouTube suggestions must have the Music category plus track/artist metadata, Topic-channel evidence, or a music-video/audio/lyrics label. Official music videos are included. The filter rejects obvious reactions, tutorials, podcasts, live streams, and tracks outside 45 seconds–12 minutes. These are conservative metadata checks, not a guarantee about a video's actual content; ambiguous results are skipped. Manually requested links keep their existing behavior.
 
-At most one suggestion is added, marked **Autoplay** in `/queue`. A manual `/play` request immediately cancels the search and removes any unplayed suggestion. `/skip`, turning autoplay off, or disconnecting also cancel discovery. Repeat modes take priority over autoplay. Removing a suggestion with `/remove` does not repeatedly replace it during the same song.
+At most one suggestion is added, marked **Autoplay** in `/queue`. A manual `/play` request immediately cancels the search and removes any unplayed suggestion. Turning autoplay off or disconnecting cancels discovery. Repeat modes take priority over autoplay.
+
+With autoplay enabled, `/skip` plays the next queued track. If the queue is empty, the bot finishes any active search or starts one immediately, even if the skipped track had more than 30 seconds left. Removing an upcoming suggestion with `/remove` asks for a replacement in the final 30 seconds. The bot excludes up to 12 recently removed suggestions for the current session.
 
 Searches have a 25-second limit and run in a worker process that is terminated on cancellation. Up to three queries look through 20 results per service, with up to 12 candidates validated per service across those queries. The search compares a broader pool rather than stopping after the first successful batch. Already verified results are retained if a slower lookup reaches the deadline. A console summary shows how many YouTube/SoundCloud candidates matched, how many were checked, and any lookup errors. There is no song-count limit on autoplay.
 
-If the song ends during a search, the bot lets that bounded search finish. If nothing suitable is found, it says so in Discord, stays idle, and disconnects after the usual 90 seconds. Live streams and tracks with unknown duration do not trigger autoplay. YouTube suggestions still need their normal preparation/download time before playback, so transitions are not guaranteed to be gapless.
+If the song ends during a search, the bot lets that bounded search finish. If nothing suitable is found, it says so in Discord, stays idle, and disconnects after the usual 90 seconds. Live streams and tracks with unknown duration have no automatic countdown, but skipping can still trigger a search. YouTube suggestions still need their normal preparation/download time before playback, so transitions are not guaranteed to be gapless.
 
 Run the regression checks locally with:
 

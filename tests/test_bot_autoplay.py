@@ -118,3 +118,8 @@ class BotAutoplayTests(unittest.IsolatedAsyncioTestCase):
         command = self.ns["bot"].tree.get_command("autoplay")
         self.assertIsNotNone(command)
         self.assertEqual(command.parameters[0].name, "enabled")
+        preference = command.parameters[1]
+        self.assertEqual(preference.name, "preference")
+        self.assertFalse(preference.required)
+        self.assertEqual(preference.default, "Both")
+        self.assertEqual([c.value for c in preference.choices], ["YouTube", "SoundCloud", "Both"])
